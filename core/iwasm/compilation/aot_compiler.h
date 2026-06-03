@@ -731,6 +731,9 @@ set_local_gc_ref(AOTCompFrame *frame, int n, LLVMValueRef value, uint8 ref_type)
 #define V128_f32x4_ZERO LLVM_CONST(f32x4_vec_zero)
 #define V128_f64x2_ZERO LLVM_CONST(f64x2_vec_zero)
 
+//vsimd
+#define V256_i64x4_ZERO LLVM_CONST(i64x4_vec_zero)
+
 #define TO_V128_i8x16(v) \
     LLVMBuildBitCast(comp_ctx->builder, v, V128_i8x16_TYPE, "i8x16_val")
 #define TO_V128_i16x8(v) \

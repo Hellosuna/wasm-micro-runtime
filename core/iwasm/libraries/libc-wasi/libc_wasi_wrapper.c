@@ -7,6 +7,7 @@
 #include "bh_platform.h"
 #include "wasm_export.h"
 #include "wasm_runtime_common.h"
+#include "wasm_runtime.h"
 #include "wasmtime_ssp.h"
 
 #if WASM_ENABLE_THREAD_MGR != 0
@@ -47,15 +48,60 @@ typedef struct wasi_prestat_app {
     uint32 pr_name_len;
 } wasi_prestat_app_t;
 
+typedef struct wasi_prestat_app64 {
+    wasi_preopentype_t pr_type;
+    uint8 padding[7];
+    uint64 pr_name_len;
+} wasi_prestat_app64_t;
+
 typedef struct iovec_app {
     uint32 buf_offset;
     uint32 buf_len;
 } iovec_app_t;
 
+typedef struct iovec_app64 {
+    uint64 buf_offset;
+    uint64 buf_len;
+} iovec_app64_t;
+
 typedef struct WASIContext *wasi_ctx_t;
 
 wasi_ctx_t
 wasm_runtime_get_wasi_ctx(wasm_module_inst_t module_inst);
+
+static bool
+module_is_memory64(wasm_module_inst_t module_inst)
+{
+#if WASM_ENABLE_MEMORY64 != 0
+    WASMMemoryInstance *memory =
+        wasm_runtime_get_default_memory((WASMModuleInstanceCommon *)module_inst);
+    return memory && memory->is_memory64;
+#else
+    (void)module_inst;
+    return false;
+#endif
+}
+
+static uint32
+app_ptr_size(wasm_module_inst_t module_inst)
+{
+    return module_is_memory64(module_inst) ? sizeof(uint64) : sizeof(uint32);
+}
+
+static void
+write_app_size(wasm_module_inst_t module_inst, void *dst, uint64 value)
+{
+    if (module_is_memory64(module_inst))
+        *(uint64 *)dst = value;
+    else
+        *(uint32 *)dst = (uint32)value;
+}
+
+static void
+write_app_ptr(wasm_module_inst_t module_inst, void *dst, uint64 value)
+{
+    write_app_size(module_inst, dst, value);
+}
 
 #if WASM_ENABLE_THREAD_MGR != 0
 static inline uint64_t
@@ -112,7 +158,7 @@ wasi_ctx_get_ns_lookup_list(wasi_ctx_t wasi_ctx)
 }
 
 static wasi_errno_t
-wasi_args_get(wasm_exec_env_t exec_env, uint32 *argv_offsets, char *argv_buf)
+wasi_args_get(wasm_exec_env_t exec_env, void *argv_offsets, char *argv_buf)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -130,7 +176,7 @@ wasi_args_get(wasm_exec_env_t exec_env, uint32 *argv_offsets, char *argv_buf)
     if (err)
         return err;
 
-    total_size = sizeof(int32) * ((uint64)argc + 1);
+    total_size = (uint64)app_ptr_size(module_inst) * ((uint64)argc + 1);
     if (total_size >= UINT32_MAX
         || !validate_native_addr(argv_offsets, total_size)
         || argv_buf_size >= UINT32_MAX
@@ -149,15 +195,18 @@ wasi_args_get(wasm_exec_env_t exec_env, uint32 *argv_offsets, char *argv_buf)
     }
 
     for (i = 0; i < argc; i++)
-        argv_offsets[i] = (uint32)addr_native_to_app(argv[i]);
+        write_app_ptr(module_inst,
+                      (uint8 *)argv_offsets
+                          + (uint64)i * app_ptr_size(module_inst),
+                      (uint64)addr_native_to_app(argv[i]));
 
     wasm_runtime_free(argv);
     return 0;
 }
 
 static wasi_errno_t
-wasi_args_sizes_get(wasm_exec_env_t exec_env, uint32 *argc_app,
-                    uint32 *argv_buf_size_app)
+wasi_args_sizes_get(wasm_exec_env_t exec_env, void *argc_app,
+                    void *argv_buf_size_app)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -168,8 +217,9 @@ wasi_args_sizes_get(wasm_exec_env_t exec_env, uint32 *argc_app,
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    if (!validate_native_addr(argc_app, (uint64)sizeof(uint32))
-        || !validate_native_addr(argv_buf_size_app, (uint64)sizeof(uint32)))
+    if (!validate_native_addr(argc_app, (uint64)app_ptr_size(module_inst))
+        || !validate_native_addr(argv_buf_size_app,
+                                 (uint64)app_ptr_size(module_inst)))
         return (wasi_errno_t)-1;
 
     argv_environ = wasi_ctx->argv_environ;
@@ -178,8 +228,8 @@ wasi_args_sizes_get(wasm_exec_env_t exec_env, uint32 *argc_app,
     if (err)
         return err;
 
-    *argc_app = (uint32)argc;
-    *argv_buf_size_app = (uint32)argv_buf_size;
+    write_app_size(module_inst, argc_app, (uint64)argc);
+    write_app_size(module_inst, argv_buf_size_app, (uint64)argv_buf_size);
     return 0;
 }
 
@@ -211,7 +261,7 @@ wasi_clock_time_get(wasm_exec_env_t exec_env,
 }
 
 static wasi_errno_t
-wasi_environ_get(wasm_exec_env_t exec_env, uint32 *environ_offsets,
+wasi_environ_get(wasm_exec_env_t exec_env, void *environ_offsets,
                  char *environ_buf)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
@@ -231,7 +281,8 @@ wasi_environ_get(wasm_exec_env_t exec_env, uint32 *environ_offsets,
     if (err)
         return err;
 
-    total_size = sizeof(int32) * ((uint64)environ_count + 1);
+    total_size =
+        (uint64)app_ptr_size(module_inst) * ((uint64)environ_count + 1);
     if (total_size >= UINT32_MAX
         || !validate_native_addr(environ_offsets, total_size)
         || environ_buf_size >= UINT32_MAX
@@ -251,15 +302,18 @@ wasi_environ_get(wasm_exec_env_t exec_env, uint32 *environ_offsets,
     }
 
     for (i = 0; i < environ_count; i++)
-        environ_offsets[i] = (uint32)addr_native_to_app(environs[i]);
+        write_app_ptr(module_inst,
+                      (uint8 *)environ_offsets
+                          + (uint64)i * app_ptr_size(module_inst),
+                      (uint64)addr_native_to_app(environs[i]));
 
     wasm_runtime_free(environs);
     return 0;
 }
 
 static wasi_errno_t
-wasi_environ_sizes_get(wasm_exec_env_t exec_env, uint32 *environ_count_app,
-                       uint32 *environ_buf_size_app)
+wasi_environ_sizes_get(wasm_exec_env_t exec_env, void *environ_count_app,
+                       void *environ_buf_size_app)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -271,8 +325,10 @@ wasi_environ_sizes_get(wasm_exec_env_t exec_env, uint32 *environ_count_app,
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    if (!validate_native_addr(environ_count_app, (uint64)sizeof(uint32))
-        || !validate_native_addr(environ_buf_size_app, (uint64)sizeof(uint32)))
+    if (!validate_native_addr(environ_count_app,
+                              (uint64)app_ptr_size(module_inst))
+        || !validate_native_addr(environ_buf_size_app,
+                                 (uint64)app_ptr_size(module_inst)))
         return (wasi_errno_t)-1;
 
     err = wasmtime_ssp_environ_sizes_get(argv_environ, &environ_count,
@@ -280,15 +336,16 @@ wasi_environ_sizes_get(wasm_exec_env_t exec_env, uint32 *environ_count_app,
     if (err)
         return err;
 
-    *environ_count_app = (uint32)environ_count;
-    *environ_buf_size_app = (uint32)environ_buf_size;
+    write_app_size(module_inst, environ_count_app, (uint64)environ_count);
+    write_app_size(module_inst, environ_buf_size_app,
+                   (uint64)environ_buf_size);
 
     return 0;
 }
 
 static wasi_errno_t
 wasi_fd_prestat_get(wasm_exec_env_t exec_env, wasi_fd_t fd,
-                    wasi_prestat_app_t *prestat_app)
+                    void *prestat_app)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -299,21 +356,33 @@ wasi_fd_prestat_get(wasm_exec_env_t exec_env, wasi_fd_t fd,
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    if (!validate_native_addr(prestat_app, (uint64)sizeof(wasi_prestat_app_t)))
+    if (!validate_native_addr(prestat_app,
+                              module_is_memory64(module_inst)
+                                  ? (uint64)sizeof(wasi_prestat_app64_t)
+                                  : (uint64)sizeof(wasi_prestat_app_t)))
         return (wasi_errno_t)-1;
 
     err = wasmtime_ssp_fd_prestat_get(prestats, fd, &prestat);
     if (err)
         return err;
 
-    prestat_app->pr_type = prestat.pr_type;
-    prestat_app->pr_name_len = (uint32)prestat.u.dir.pr_name_len;
+    if (module_is_memory64(module_inst)) {
+        wasi_prestat_app64_t *prestat64 = (wasi_prestat_app64_t *)prestat_app;
+        memset(prestat64, 0, sizeof(*prestat64));
+        prestat64->pr_type = prestat.pr_type;
+        prestat64->pr_name_len = (uint64)prestat.u.dir.pr_name_len;
+    }
+    else {
+        wasi_prestat_app_t *prestat32 = (wasi_prestat_app_t *)prestat_app;
+        prestat32->pr_type = prestat.pr_type;
+        prestat32->pr_name_len = (uint32)prestat.u.dir.pr_name_len;
+    }
     return 0;
 }
 
 static wasi_errno_t
 wasi_fd_prestat_dir_name(wasm_exec_env_t exec_env, wasi_fd_t fd, char *path,
-                         uint32 path_len)
+                         uint64 path_len)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -322,7 +391,8 @@ wasi_fd_prestat_dir_name(wasm_exec_env_t exec_env, wasi_fd_t fd, char *path,
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    return wasmtime_ssp_fd_prestat_dir_name(prestats, fd, path, path_len);
+    return wasmtime_ssp_fd_prestat_dir_name(prestats, fd, path,
+                                            (size_t)path_len);
 }
 
 static wasi_errno_t
@@ -353,8 +423,8 @@ wasi_fd_datasync(wasm_exec_env_t exec_env, wasi_fd_t fd)
 }
 
 static wasi_errno_t
-wasi_fd_pread(wasm_exec_env_t exec_env, wasi_fd_t fd, iovec_app_t *iovec_app,
-              uint32 iovs_len, wasi_filesize_t offset, uint32 *nread_app)
+wasi_fd_pread(wasm_exec_env_t exec_env, wasi_fd_t fd, const void *iovec_app,
+              uint64 iovs_len, wasi_filesize_t offset, void *nread_app)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -362,16 +432,18 @@ wasi_fd_pread(wasm_exec_env_t exec_env, wasi_fd_t fd, iovec_app_t *iovec_app,
     wasi_iovec_t *iovec, *iovec_begin;
     uint64 total_size;
     size_t nread;
-    uint32 i;
+    uint64 i;
     wasi_errno_t err;
 
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    total_size = sizeof(iovec_app_t) * (uint64)iovs_len;
-    if (!validate_native_addr(nread_app, (uint64)sizeof(uint32))
+    total_size = (module_is_memory64(module_inst) ? sizeof(iovec_app64_t)
+                                                  : sizeof(iovec_app_t))
+                 * iovs_len;
+    if (!validate_native_addr(nread_app, (uint64)app_ptr_size(module_inst))
         || total_size >= UINT32_MAX
-        || !validate_native_addr(iovec_app, total_size))
+        || !validate_native_addr((void *)iovec_app, total_size))
         return (wasi_errno_t)-1;
 
     total_size = sizeof(wasi_iovec_t) * (uint64)iovs_len;
@@ -384,14 +456,24 @@ wasi_fd_pread(wasm_exec_env_t exec_env, wasi_fd_t fd, iovec_app_t *iovec_app,
 
     iovec = iovec_begin;
 
-    for (i = 0; i < iovs_len; i++, iovec_app++, iovec++) {
-        if (!validate_app_addr((uint64)iovec_app->buf_offset,
-                               (uint64)iovec_app->buf_len)) {
+    for (i = 0; i < iovs_len; i++, iovec++) {
+        uint64 buf_offset, buf_len;
+        if (module_is_memory64(module_inst)) {
+            const iovec_app64_t *iovec64 = (const iovec_app64_t *)iovec_app + i;
+            buf_offset = iovec64->buf_offset;
+            buf_len = iovec64->buf_len;
+        }
+        else {
+            const iovec_app_t *iovec32 = (const iovec_app_t *)iovec_app + i;
+            buf_offset = iovec32->buf_offset;
+            buf_len = iovec32->buf_len;
+        }
+        if (!validate_app_addr(buf_offset, buf_len)) {
             err = (wasi_errno_t)-1;
             goto fail;
         }
-        iovec->buf = (void *)addr_app_to_native((uint64)iovec_app->buf_offset);
-        iovec->buf_len = iovec_app->buf_len;
+        iovec->buf = (void *)addr_app_to_native(buf_offset);
+        iovec->buf_len = (size_t)buf_len;
     }
 
     err = wasmtime_ssp_fd_pread(exec_env, curfds, fd, iovec_begin, iovs_len,
@@ -399,7 +481,7 @@ wasi_fd_pread(wasm_exec_env_t exec_env, wasi_fd_t fd, iovec_app_t *iovec_app,
     if (err)
         goto fail;
 
-    *nread_app = (uint32)nread;
+    write_app_size(module_inst, nread_app, (uint64)nread);
 
     /* success */
     err = 0;
@@ -411,8 +493,8 @@ fail:
 
 static wasi_errno_t
 wasi_fd_pwrite(wasm_exec_env_t exec_env, wasi_fd_t fd,
-               const iovec_app_t *iovec_app, uint32 iovs_len,
-               wasi_filesize_t offset, uint32 *nwritten_app)
+               const void *iovec_app, uint64 iovs_len,
+               wasi_filesize_t offset, void *nwritten_app)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -420,14 +502,16 @@ wasi_fd_pwrite(wasm_exec_env_t exec_env, wasi_fd_t fd,
     wasi_ciovec_t *ciovec, *ciovec_begin;
     uint64 total_size;
     size_t nwritten;
-    uint32 i;
+    uint64 i;
     wasi_errno_t err;
 
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    total_size = sizeof(iovec_app_t) * (uint64)iovs_len;
-    if (!validate_native_addr(nwritten_app, (uint64)sizeof(uint32))
+    total_size = (module_is_memory64(module_inst) ? sizeof(iovec_app64_t)
+                                                  : sizeof(iovec_app_t))
+                 * iovs_len;
+    if (!validate_native_addr(nwritten_app, (uint64)app_ptr_size(module_inst))
         || total_size >= UINT32_MAX
         || !validate_native_addr((void *)iovec_app, total_size))
         return (wasi_errno_t)-1;
@@ -442,14 +526,24 @@ wasi_fd_pwrite(wasm_exec_env_t exec_env, wasi_fd_t fd,
 
     ciovec = ciovec_begin;
 
-    for (i = 0; i < iovs_len; i++, iovec_app++, ciovec++) {
-        if (!validate_app_addr((uint64)iovec_app->buf_offset,
-                               (uint64)iovec_app->buf_len)) {
+    for (i = 0; i < iovs_len; i++, ciovec++) {
+        uint64 buf_offset, buf_len;
+        if (module_is_memory64(module_inst)) {
+            const iovec_app64_t *iovec64 = (const iovec_app64_t *)iovec_app + i;
+            buf_offset = iovec64->buf_offset;
+            buf_len = iovec64->buf_len;
+        }
+        else {
+            const iovec_app_t *iovec32 = (const iovec_app_t *)iovec_app + i;
+            buf_offset = iovec32->buf_offset;
+            buf_len = iovec32->buf_len;
+        }
+        if (!validate_app_addr(buf_offset, buf_len)) {
             err = (wasi_errno_t)-1;
             goto fail;
         }
-        ciovec->buf = (char *)addr_app_to_native((uint64)iovec_app->buf_offset);
-        ciovec->buf_len = iovec_app->buf_len;
+        ciovec->buf = (char *)addr_app_to_native(buf_offset);
+        ciovec->buf_len = (size_t)buf_len;
     }
 
     err = wasmtime_ssp_fd_pwrite(exec_env, curfds, fd, ciovec_begin, iovs_len,
@@ -457,7 +551,7 @@ wasi_fd_pwrite(wasm_exec_env_t exec_env, wasi_fd_t fd,
     if (err)
         goto fail;
 
-    *nwritten_app = (uint32)nwritten;
+    write_app_size(module_inst, nwritten_app, (uint64)nwritten);
 
     /* success */
     err = 0;
@@ -469,7 +563,7 @@ fail:
 
 static wasi_errno_t
 wasi_fd_read(wasm_exec_env_t exec_env, wasi_fd_t fd,
-             const iovec_app_t *iovec_app, uint32 iovs_len, uint32 *nread_app)
+             const void *iovec_app, uint64 iovs_len, void *nread_app)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -477,14 +571,16 @@ wasi_fd_read(wasm_exec_env_t exec_env, wasi_fd_t fd,
     wasi_iovec_t *iovec, *iovec_begin;
     uint64 total_size;
     size_t nread;
-    uint32 i;
+    uint64 i;
     wasi_errno_t err;
 
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    total_size = sizeof(iovec_app_t) * (uint64)iovs_len;
-    if (!validate_native_addr(nread_app, (uint64)sizeof(uint32))
+    total_size = (module_is_memory64(module_inst) ? sizeof(iovec_app64_t)
+                                                  : sizeof(iovec_app_t))
+                 * iovs_len;
+    if (!validate_native_addr(nread_app, (uint64)app_ptr_size(module_inst))
         || total_size >= UINT32_MAX
         || !validate_native_addr((void *)iovec_app, total_size))
         return (wasi_errno_t)-1;
@@ -499,14 +595,24 @@ wasi_fd_read(wasm_exec_env_t exec_env, wasi_fd_t fd,
 
     iovec = iovec_begin;
 
-    for (i = 0; i < iovs_len; i++, iovec_app++, iovec++) {
-        if (!validate_app_addr((uint64)iovec_app->buf_offset,
-                               (uint64)iovec_app->buf_len)) {
+    for (i = 0; i < iovs_len; i++, iovec++) {
+        uint64 buf_offset, buf_len;
+        if (module_is_memory64(module_inst)) {
+            const iovec_app64_t *iovec64 = (const iovec_app64_t *)iovec_app + i;
+            buf_offset = iovec64->buf_offset;
+            buf_len = iovec64->buf_len;
+        }
+        else {
+            const iovec_app_t *iovec32 = (const iovec_app_t *)iovec_app + i;
+            buf_offset = iovec32->buf_offset;
+            buf_len = iovec32->buf_len;
+        }
+        if (!validate_app_addr(buf_offset, buf_len)) {
             err = (wasi_errno_t)-1;
             goto fail;
         }
-        iovec->buf = (void *)addr_app_to_native((uint64)iovec_app->buf_offset);
-        iovec->buf_len = iovec_app->buf_len;
+        iovec->buf = (void *)addr_app_to_native(buf_offset);
+        iovec->buf_len = (size_t)buf_len;
     }
 
     err = wasmtime_ssp_fd_read(exec_env, curfds, fd, iovec_begin, iovs_len,
@@ -514,7 +620,7 @@ wasi_fd_read(wasm_exec_env_t exec_env, wasi_fd_t fd,
     if (err)
         goto fail;
 
-    *nread_app = (uint32)nread;
+    write_app_size(module_inst, nread_app, (uint64)nread);
 
     /* success */
     err = 0;
@@ -641,8 +747,7 @@ wasi_fd_sync(wasm_exec_env_t exec_env, wasi_fd_t fd)
 
 static wasi_errno_t
 wasi_fd_write(wasm_exec_env_t exec_env, wasi_fd_t fd,
-              const iovec_app_t *iovec_app, uint32 iovs_len,
-              uint32 *nwritten_app)
+              const void *iovec_app, uint64 iovs_len, void *nwritten_app)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
@@ -650,14 +755,16 @@ wasi_fd_write(wasm_exec_env_t exec_env, wasi_fd_t fd,
     wasi_ciovec_t *ciovec, *ciovec_begin;
     uint64 total_size;
     size_t nwritten;
-    uint32 i;
+    uint64 i;
     wasi_errno_t err;
 
     if (!wasi_ctx)
         return (wasi_errno_t)-1;
 
-    total_size = sizeof(iovec_app_t) * (uint64)iovs_len;
-    if (!validate_native_addr(nwritten_app, (uint64)sizeof(uint32))
+    total_size = (module_is_memory64(module_inst) ? sizeof(iovec_app64_t)
+                                                  : sizeof(iovec_app_t))
+                 * iovs_len;
+    if (!validate_native_addr(nwritten_app, (uint64)app_ptr_size(module_inst))
         || total_size >= UINT32_MAX
         || !validate_native_addr((void *)iovec_app, total_size))
         return (wasi_errno_t)-1;
@@ -672,14 +779,24 @@ wasi_fd_write(wasm_exec_env_t exec_env, wasi_fd_t fd,
 
     ciovec = ciovec_begin;
 
-    for (i = 0; i < iovs_len; i++, iovec_app++, ciovec++) {
-        if (!validate_app_addr((uint64)iovec_app->buf_offset,
-                               (uint64)iovec_app->buf_len)) {
+    for (i = 0; i < iovs_len; i++, ciovec++) {
+        uint64 buf_offset, buf_len;
+        if (module_is_memory64(module_inst)) {
+            const iovec_app64_t *iovec64 = (const iovec_app64_t *)iovec_app + i;
+            buf_offset = iovec64->buf_offset;
+            buf_len = iovec64->buf_len;
+        }
+        else {
+            const iovec_app_t *iovec32 = (const iovec_app_t *)iovec_app + i;
+            buf_offset = iovec32->buf_offset;
+            buf_len = iovec32->buf_len;
+        }
+        if (!validate_app_addr(buf_offset, buf_len)) {
             err = (wasi_errno_t)-1;
             goto fail;
         }
-        ciovec->buf = (char *)addr_app_to_native((uint64)iovec_app->buf_offset);
-        ciovec->buf_len = iovec_app->buf_len;
+        ciovec->buf = (char *)addr_app_to_native(buf_offset);
+        ciovec->buf_len = (size_t)buf_len;
     }
 
     err = wasmtime_ssp_fd_write(exec_env, curfds, fd, ciovec_begin, iovs_len,
@@ -687,7 +804,7 @@ wasi_fd_write(wasm_exec_env_t exec_env, wasi_fd_t fd,
     if (err)
         goto fail;
 
-    *nwritten_app = (uint32)nwritten;
+    write_app_size(module_inst, nwritten_app, (uint64)nwritten);
 
     /* success */
     err = 0;
@@ -761,7 +878,7 @@ wasi_path_link(wasm_exec_env_t exec_env, wasi_fd_t old_fd,
 
 static wasi_errno_t
 wasi_path_open(wasm_exec_env_t exec_env, wasi_fd_t dirfd,
-               wasi_lookupflags_t dirflags, const char *path, uint32 path_len,
+               wasi_lookupflags_t dirflags, const char *path, uint64 path_len,
                wasi_oflags_t oflags, wasi_rights_t fs_rights_base,
                wasi_rights_t fs_rights_inheriting, wasi_fdflags_t fs_flags,
                wasi_fd_t *fd_app)
@@ -779,7 +896,7 @@ wasi_path_open(wasm_exec_env_t exec_env, wasi_fd_t dirfd,
         return (wasi_errno_t)-1;
 
     err = wasmtime_ssp_path_open(exec_env, curfds, dirfd, dirflags, path,
-                                 path_len, oflags, fs_rights_base,
+                                 (size_t)path_len, oflags, fs_rights_base,
                                  fs_rights_inheriting, fs_flags, &fd);
 
     *fd_app = fd;
@@ -2275,6 +2392,100 @@ wasi_sched_yield(wasm_exec_env_t exec_env)
 static NativeSymbol native_symbols_libc_wasi[] = {
     REG_NATIVE_FUNC(args_get, "(**)i"),
     REG_NATIVE_FUNC(args_sizes_get, "(**)i"),
+#if WASM_ENABLE_MEMORY64 != 0
+    REG_NATIVE_FUNC(clock_res_get, "(i*)i"),
+    REG_NATIVE_FUNC(clock_time_get, "(iI*)i"),
+    REG_NATIVE_FUNC(environ_get, "(**)i"),
+    REG_NATIVE_FUNC(environ_sizes_get, "(**)i"),
+    REG_NATIVE_FUNC(fd_prestat_get, "(i*)i"),
+    REG_NATIVE_FUNC(fd_prestat_dir_name, "(i*I)i"),
+    REG_NATIVE_FUNC(fd_close, "(i)i"),
+    REG_NATIVE_FUNC(fd_datasync, "(i)i"),
+    REG_NATIVE_FUNC(fd_pread, "(i*II*)i"),
+    REG_NATIVE_FUNC(fd_pwrite, "(i*II*)i"),
+    REG_NATIVE_FUNC(fd_read, "(i*I*)i"),
+    REG_NATIVE_FUNC(fd_renumber, "(ii)i"),
+    REG_NATIVE_FUNC(fd_seek, "(iIi*)i"),
+    REG_NATIVE_FUNC(fd_tell, "(i*)i"),
+    REG_NATIVE_FUNC(fd_fdstat_get, "(i*)i"),
+    REG_NATIVE_FUNC(fd_fdstat_set_flags, "(ii)i"),
+    REG_NATIVE_FUNC(fd_fdstat_set_rights, "(iII)i"),
+    REG_NATIVE_FUNC(fd_sync, "(i)i"),
+    REG_NATIVE_FUNC(fd_write, "(i*I*)i"),
+    REG_NATIVE_FUNC(fd_advise, "(iIIi)i"),
+    REG_NATIVE_FUNC(fd_allocate, "(iII)i"),
+    REG_NATIVE_FUNC(path_create_directory, "(i*I)i"),
+    REG_NATIVE_FUNC(path_link, "(ii*Ii*I)i"),
+    REG_NATIVE_FUNC(path_open, "(ii*IiIIi*)i"),
+    REG_NATIVE_FUNC(fd_readdir, "(i*II*)i"),
+    REG_NATIVE_FUNC(path_readlink, "(i*I*I*)i"),
+    REG_NATIVE_FUNC(path_rename, "(i*Ii*I)i"),
+    REG_NATIVE_FUNC(fd_filestat_get, "(i*)i"),
+    REG_NATIVE_FUNC(fd_filestat_set_times, "(iIIi)i"),
+    REG_NATIVE_FUNC(fd_filestat_set_size, "(iI)i"),
+    REG_NATIVE_FUNC(path_filestat_get, "(ii*I*)i"),
+    REG_NATIVE_FUNC(path_filestat_set_times, "(ii*IIIi)i"),
+    REG_NATIVE_FUNC(path_symlink, "(*Ii*I)i"),
+    REG_NATIVE_FUNC(path_unlink_file, "(i*I)i"),
+    REG_NATIVE_FUNC(path_remove_directory, "(i*I)i"),
+    REG_NATIVE_FUNC(poll_oneoff, "(**I*)i"),
+    REG_NATIVE_FUNC(proc_exit, "(i)"),
+    REG_NATIVE_FUNC(proc_raise, "(i)i"),
+    REG_NATIVE_FUNC(random_get, "(*I)i"),
+    REG_NATIVE_FUNC(sock_accept, "(ii*)i"),
+    REG_NATIVE_FUNC(sock_addr_local, "(i*)i"),
+    REG_NATIVE_FUNC(sock_addr_remote, "(i*)i"),
+    REG_NATIVE_FUNC(sock_addr_resolve, "($$**i*)i"),
+    REG_NATIVE_FUNC(sock_bind, "(i*)i"),
+    REG_NATIVE_FUNC(sock_close, "(i)i"),
+    REG_NATIVE_FUNC(sock_connect, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_broadcast, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_keep_alive, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_linger, "(i**)i"),
+    REG_NATIVE_FUNC(sock_get_recv_buf_size, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_recv_timeout, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_reuse_addr, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_reuse_port, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_send_buf_size, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_send_timeout, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_tcp_fastopen_connect, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_tcp_keep_idle, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_tcp_keep_intvl, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_tcp_no_delay, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_tcp_quick_ack, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_ip_multicast_loop, "(ii*)i"),
+    REG_NATIVE_FUNC(sock_get_ip_multicast_ttl, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_ip_ttl, "(i*)i"),
+    REG_NATIVE_FUNC(sock_get_ipv6_only, "(i*)i"),
+    REG_NATIVE_FUNC(sock_listen, "(ii)i"),
+    REG_NATIVE_FUNC(sock_open, "(iii*)i"),
+    REG_NATIVE_FUNC(sock_recv, "(i*ii**)i"),
+    REG_NATIVE_FUNC(sock_recv_from, "(i*ii**)i"),
+    REG_NATIVE_FUNC(sock_send, "(i*ii*)i"),
+    REG_NATIVE_FUNC(sock_send_to, "(i*ii**)i"),
+    REG_NATIVE_FUNC(sock_set_broadcast, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_keep_alive, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_linger, "(iii)i"),
+    REG_NATIVE_FUNC(sock_set_recv_buf_size, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_recv_timeout, "(iI)i"),
+    REG_NATIVE_FUNC(sock_set_reuse_addr, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_reuse_port, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_send_buf_size, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_send_timeout, "(iI)i"),
+    REG_NATIVE_FUNC(sock_set_tcp_fastopen_connect, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_tcp_keep_idle, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_tcp_keep_intvl, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_tcp_no_delay, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_tcp_quick_ack, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_ip_multicast_loop, "(iii)i"),
+    REG_NATIVE_FUNC(sock_set_ip_multicast_ttl, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_ip_add_membership, "(i*i)i"),
+    REG_NATIVE_FUNC(sock_set_ip_drop_membership, "(i*i)i"),
+    REG_NATIVE_FUNC(sock_set_ip_ttl, "(ii)i"),
+    REG_NATIVE_FUNC(sock_set_ipv6_only, "(ii)i"),
+    REG_NATIVE_FUNC(sock_shutdown, "(ii)i"),
+    REG_NATIVE_FUNC(sched_yield, "()i"),
+#else
     REG_NATIVE_FUNC(clock_res_get, "(i*)i"),
     REG_NATIVE_FUNC(clock_time_get, "(iI*)i"),
     REG_NATIVE_FUNC(environ_get, "(**)i"),
@@ -2367,6 +2578,7 @@ static NativeSymbol native_symbols_libc_wasi[] = {
     REG_NATIVE_FUNC(sock_set_ipv6_only, "(ii)i"),
     REG_NATIVE_FUNC(sock_shutdown, "(ii)i"),
     REG_NATIVE_FUNC(sched_yield, "()i"),
+#endif
 };
 
 uint32

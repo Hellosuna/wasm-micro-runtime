@@ -18,6 +18,64 @@ WebAssembly Micro Runtime (WAMR) is a lightweight standalone WebAssembly (Wasm) 
   - [App-manager](https://github.com/bytecodealliance/wamr-app-framework/blob/main/app-mgr/README.md): A framework for dynamical loading the Wasm module remotely
   - [WAMR-IDE](./test-tools/wamr-ide): An experimental VSCode extension for developping WebAssembly applications with C/C++
 
+## wasm64 WASIp1 threads support
+
+This branch contains local changes for running modules produced by the
+`wasm64-wasip1-threads` target. It is intended to be used with a WASI SDK that
+emits memory64, atomics, shared memory, and wasi-threads imports.
+
+Build a memory64 + wasi-threads `iwasm` runtime:
+
+```shell script
+cd product-mini/platforms/linux
+
+cmake -S . -B build-wasm64-threads \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DWAMR_BUILD_MEMORY64=1 \
+    -DWAMR_BUILD_SHARED_MEMORY=1 \
+    -DWAMR_BUILD_THREAD_MGR=1 \
+    -DWAMR_BUILD_LIB_WASI_THREADS=1 \
+    -DWAMR_BUILD_AOT=1 \
+    -DWAMR_BUILD_INTERP=1 \
+    -DWAMR_BUILD_FAST_INTERP=0
+
+cmake --build build-wasm64-threads -j
+```
+
+Build the matching AOT compiler:
+
+```shell script
+cd wamr-compiler
+
+cmake -S . -B build-wasm64-threads \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DWAMR_BUILD_MEMORY64=1 \
+    -DWAMR_BUILD_SHARED_MEMORY=1 \
+    -DWAMR_BUILD_THREAD_MGR=1 \
+    -DWAMR_BUILD_LIB_WASI_THREADS=1
+
+cmake --build build-wasm64-threads -j
+```
+
+The default `product-mini/platforms/linux/build/iwasm` build does not enable
+memory64. Use `build-wasm64-threads/iwasm` for `wasm64-wasip1-threads` modules.
+
+Example with a `wasm64-wasip1-threads` program built by the matching WASI SDK:
+
+```shell script
+product-mini/platforms/linux/build-wasm64-threads/iwasm pthread_wasm64.wasm
+
+wamr-compiler/build-wasm64-threads/wamrc \
+    -o pthread_wasm64.aot pthread_wasm64.wasm
+product-mini/platforms/linux/build-wasm64-threads/iwasm pthread_wasm64.aot
+```
+
+The runtime-side support includes memory64-aware WASI pointer handling and
+wasi-threads `thread-spawn` argument handling. In particular, WASI pointer
+arguments are accepted as i64 in memory64 modules, argv/environ/iovec/prestat
+structures use 64-bit application pointers where required, and wasi-threads
+passes the thread start argument as a 64-bit value.
+
 
 ### Key features
 - Full compliant to the W3C Wasm MVP
@@ -117,4 +175,3 @@ Any contributions you make will be under the same license.
 - [WAMR Blogs](https://bytecodealliance.github.io/wamr.dev/blog/)
 - [Community news and events](https://bytecodealliance.github.io/wamr.dev/events/)
 - [WAMR TSC meetings](https://github.com/bytecodealliance/wasm-micro-runtime/wiki/TSC-meeting-notes)
-

@@ -131,8 +131,12 @@ check_symbol_signature(const WASMFuncType *type, const char *signature)
             continue;
 
         /* a pointer/string parameter */
-        if (type->types[i] != VALUE_TYPE_I32)
-            /* pointer and string must be i32 type */
+        if (type->types[i] != VALUE_TYPE_I32
+#if WASM_ENABLE_MEMORY64 != 0
+            && type->types[i] != VALUE_TYPE_I64
+#endif
+        )
+            /* pointer and string are i32 in wasm32 and i64 in memory64 */
             return false;
 
         if (sig == '*') {

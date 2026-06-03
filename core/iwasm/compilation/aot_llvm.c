@@ -48,6 +48,8 @@ wasm_type_to_llvm_type(const AOTCompContext *comp_ctx,
             return llvm_types->float64_type;
         case VALUE_TYPE_V128:
             return llvm_types->i64x2_vec_type;
+        case VALUE_TYPE_V256:
+            return llvm_types->i64x4_vec_type;
         case VALUE_TYPE_VOID:
             return llvm_types->void_type;
         case REF_TYPE_NULLFUNCREF:
@@ -1104,25 +1106,34 @@ create_local_variables(const AOTCompData *comp_data,
             LLVMBuildAlloca(comp_ctx->builder,
                             TO_LLVM_TYPE(aot_func_type->types[i]), local_name);
         if (!func_ctx->locals[i]) {
+            printf("llvm build alloca failed.");
             aot_set_last_error("llvm build alloca failed.");
             return false;
         }
         if (!LLVMBuildStore(comp_ctx->builder, LLVMGetParam(func_ctx->func, j),
                             func_ctx->locals[i])) {
+            printf("llvm build store failed.");
             aot_set_last_error("llvm build store failed.");
             return false;
         }
     }
-
+    printf("local count: %d\n", func->local_count);
     for (i = 0; i < func->local_count; i++) {
         LLVMTypeRef local_type;
         LLVMValueRef local_value = NULL;
         snprintf(local_name, sizeof(local_name), "l%d",
                  aot_func_type->param_count + i);
         local_type = TO_LLVM_TYPE(func->local_types_wp[i]);
+        //vsimd
+        char *type_str = LLVMPrintTypeToString(local_type);
+        printf("local type: %s\n", type_str);
+
+
         func_ctx->locals[aot_func_type->param_count + i] =
             LLVMBuildAlloca(comp_ctx->builder, local_type, local_name);
+        printf("after alloca\n");
         if (!func_ctx->locals[aot_func_type->param_count + i]) {
+            printf("llvm build alloca failed.");
             aot_set_last_error("llvm build alloca failed.");
             return false;
         }
@@ -1141,6 +1152,9 @@ create_local_variables(const AOTCompData *comp_data,
                 break;
             case VALUE_TYPE_V128:
                 local_value = V128_i64x2_ZERO;
+                break;
+            case VALUE_TYPE_V256:
+                local_value = LLVMConstNull(comp_ctx->basic_types.i64x4_vec_type);
                 break;
             case VALUE_TYPE_FUNCREF:
             case VALUE_TYPE_EXTERNREF:
@@ -1175,6 +1189,7 @@ create_local_variables(const AOTCompData *comp_data,
                 bh_assert(0);
                 break;
         }
+        printf("before store\n");
         if (!LLVMBuildStore(comp_ctx->builder, local_value,
                             func_ctx->locals[aot_func_type->param_count + i])) {
             aot_set_last_error("llvm build store failed.");
@@ -1860,6 +1875,7 @@ static AOTFuncContext *
 aot_create_func_context(const AOTCompData *comp_data, AOTCompContext *comp_ctx,
                         AOTFunc *func, uint32 func_index)
 {
+    printf("[aot_create_func_context] enter for func index: %u\n", func_index);
     AOTFuncContext *func_ctx;
     AOTFuncType *aot_func_type =
         (AOTFuncType *)comp_data->types[func->func_type_index];
@@ -1882,87 +1898,88 @@ aot_create_func_context(const AOTCompData *comp_data, AOTCompContext *comp_ctx,
     func_ctx->aot_func = func;
 
     func_ctx->module = comp_ctx->module;
-
+    printf("[aot_create_func_context] ready to add llvm function\n");
     /* Add LLVM function */
     if (!(func_ctx->func = aot_add_llvm_func(
               comp_ctx, func_ctx->module, aot_func_type, func_index,
               &func_ctx->func_type, &func_ctx->precheck_func))) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] added llvm function\n");
+    printf("[aot_create_func_context] ready to create function block\n");
     /* Create function's first AOTBlock */
     if (!(aot_block =
               aot_create_func_block(comp_ctx, func_ctx, func, aot_func_type))) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created function block\n");
 #if WASM_ENABLE_DEBUG_AOT != 0
     func_ctx->debug_func = dwarf_gen_func_info(comp_ctx, func_ctx);
 #endif
 
     aot_block_stack_push(&func_ctx->block_stack, aot_block);
-
+ 
     /* Add local variables */
     LLVMPositionBuilderAtEnd(comp_ctx->builder, aot_block->llvm_entry_block);
 
     if (!create_basic_func_context(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created basic function context\n");
     /* Get argv buffer address */
     if (wasm_func->has_op_func_call && !create_argv_buf(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created argv buffer\n");
     /* Get auxiliary stack info */
     if (wasm_func->has_op_set_global_aux_stack
         && !create_aux_stack_info(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created auxiliary stack info\n");
     if (comp_ctx->aux_stack_frame_type
         && !create_aux_stack_frame(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created auxiliary stack frame\n");
     /* Create local variables */
     if (!create_local_variables(comp_data, comp_ctx, func_ctx, func)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created local variables\n");
     if (!(int8_ptr_type = LLVMPointerType(INT8_PTR_TYPE, 0))) {
         aot_set_last_error("llvm add pointer type failed.");
         goto fail;
     }
-
+    printf("[aot_create_func_context] ready to create memory info\n");
     /* Create base addr, end addr, data size of mem, heap */
     if (wasm_func->has_memory_operations
         && !create_memory_info(comp_ctx, func_ctx, int8_ptr_type, func_index)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created memory info\n");
     /* Load current exception */
     if (!create_cur_exception(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created current exception\n");
     /* Load function type indexes */
     if (wasm_func->has_op_call_indirect
         && !create_func_type_indexes(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created function type indexes\n");
     /* Load function pointers */
     if (!create_func_ptrs(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created function pointers\n");
     /* Load shared heap, shared heap start off mem32 or mem64 */
     if ((comp_ctx->enable_shared_heap || comp_ctx->enable_shared_chain)
         && !create_shared_heap_info(comp_ctx, func_ctx)) {
         goto fail;
     }
-
+    printf("[aot_create_func_context] created shared heap info\n");
     return func_ctx;
 
 fail:
@@ -1996,6 +2013,7 @@ aot_destroy_func_contexts(AOTCompContext *comp_ctx, AOTFuncContext **func_ctxes,
 static AOTFuncContext **
 aot_create_func_contexts(const AOTCompData *comp_data, AOTCompContext *comp_ctx)
 {
+    printf("[aot_create_func_contexts] enter\n");
     AOTFuncContext **func_ctxes;
     uint64 size;
     uint32 i;
@@ -2014,7 +2032,8 @@ aot_create_func_contexts(const AOTCompData *comp_data, AOTCompContext *comp_ctx)
     }
 
     memset(func_ctxes, 0, size);
-
+    printf("[aot_create_func_contexts] allocated %llu bytes for %u functions\n",
+           (unsigned long long)size, comp_data->func_count);
     /* Create each function context */
     for (i = 0; i < comp_data->func_count; i++) {
         AOTFunc *func = comp_data->funcs[i];
@@ -2063,6 +2082,10 @@ aot_set_llvm_basic_types(AOTLLVMTypes *basic_types, LLVMContextRef context,
     basic_types->i16x8_vec_type = LLVMVectorType(basic_types->int16_type, 8);
     basic_types->i32x4_vec_type = LLVMVectorType(basic_types->int32_type, 4);
     basic_types->i64x2_vec_type = LLVMVectorType(basic_types->int64_type, 2);
+
+    //vsimd
+    basic_types->i64x4_vec_type = LLVMVectorType(basic_types->int64_type, 4);
+
     basic_types->f32x4_vec_type = LLVMVectorType(basic_types->float32_type, 4);
     basic_types->f64x2_vec_type = LLVMVectorType(basic_types->float64_type, 2);
 
@@ -3214,7 +3237,7 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
             aot_set_last_error(buf);
             goto fail;
         }
-
+        printf("llvm get target from triple success\n");
         /* Report error if target isn't arc and hasn't asm backend.
            For arc target, as it cannot emit to memory buffer of elf file
            currently, we let it emit to assembly file instead, and then call
@@ -3288,6 +3311,8 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
         }
     }
     LLVMDisposeMessage(triple);
+    
+    printf("can run here\n");
 
 #if WASM_ENABLE_WAMR_COMPILER != 0
     WASMModule *wasm_module = (WASMModule *)comp_data->wasm_module;
@@ -3387,17 +3412,18 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
         aot_set_last_error("create float llvm metadata failed.");
         goto fail;
     }
-
+    printf("float llvm metadata created\n");
     if (!aot_set_llvm_basic_types(&comp_ctx->basic_types, comp_ctx->context,
                                   comp_ctx->pointer_size)) {
         aot_set_last_error("create LLVM basic types failed.");
         goto fail;
     }
-
+    printf("aot_set_llvm_basic_types done\n");
     if (!aot_create_llvm_consts(&comp_ctx->llvm_consts, comp_ctx)) {
         aot_set_last_error("create LLVM const values failed.");
         goto fail;
     }
+    printf("aot_create_llvm_consts done\n");
 
     /* set exec_env data type to int8** */
     comp_ctx->exec_env_type = comp_ctx->basic_types.int8_pptr_type;
@@ -3411,7 +3437,7 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
         && !(comp_ctx->func_ctxes =
                  aot_create_func_contexts(comp_data, comp_ctx)))
         goto fail;
-
+    printf("aot_create_func_contexts done\n");
     if (cpu) {
         uint32 len = (uint32)strlen(cpu) + 1;
         if (!(comp_ctx->target_cpu = wasm_runtime_malloc(len))) {
@@ -3420,10 +3446,10 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
         }
         bh_memcpy_s(comp_ctx->target_cpu, len, cpu, len);
     }
-
+    printf("cpu copied done\n");
     if (comp_ctx->disable_llvm_intrinsics)
         aot_intrinsic_fill_capability_flags(comp_ctx);
-
+    printf("aot_intrinsic_fill_capability_flags done\n");
     ret = comp_ctx;
 
 fail:

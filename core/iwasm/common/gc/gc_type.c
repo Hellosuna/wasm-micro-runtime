@@ -943,6 +943,12 @@ wasm_reftype_is_subtype_of(uint8 type1, const WASMRefType *ref_type1,
            subtypes of each other */
         return type1 == type2 ? true : false;
     }
+    
+
+    //vismd
+    if(type1==VALUE_TYPE_V256){
+        return type1==type2 ? true : false;
+    }
 
     /**
      * Check subtype relationship of two ref types, the ref type hierarchy can

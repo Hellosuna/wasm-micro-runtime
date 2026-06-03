@@ -303,6 +303,8 @@ typedef struct AOTLLVMTypes {
     LLVMTypeRef i16x8_vec_type;
     LLVMTypeRef i32x4_vec_type;
     LLVMTypeRef i64x2_vec_type;
+    //vsimd
+    LLVMTypeRef i64x4_vec_type;
     LLVMTypeRef f32x4_vec_type;
     LLVMTypeRef f64x2_vec_type;
 
@@ -360,6 +362,8 @@ typedef struct AOTLLVMConsts {
     LLVMValueRef i16x8_vec_zero;
     LLVMValueRef i32x4_vec_zero;
     LLVMValueRef i64x2_vec_zero;
+    //vsimd
+    LLVMValueRef i64x4_vec_undef;
     LLVMValueRef f32x4_vec_zero;
     LLVMValueRef f64x2_vec_zero;
     LLVMValueRef i8x16_undef;
@@ -374,6 +378,9 @@ typedef struct AOTLLVMConsts {
     LLVMValueRef i32x2_zero;
     LLVMValueRef gc_ref_null;
     LLVMValueRef i8_ptr_null;
+
+    //vsimd
+    LLVMValueRef i64x4_vec_zero;
 } AOTLLVMConsts;
 
 /**

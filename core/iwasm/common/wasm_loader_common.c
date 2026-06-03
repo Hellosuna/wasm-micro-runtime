@@ -133,7 +133,7 @@ bool
 is_valid_value_type(uint8 type)
 {
     if (/* I32/I64/F32/F64, 0x7C to 0x7F */
-        (type >= VALUE_TYPE_F64 && type <= VALUE_TYPE_I32)
+        (type >= VALUE_TYPE_F64 && type <= VALUE_TYPE_I32) || type==VALUE_TYPE_V256
 #if WASM_ENABLE_GC != 0
         /* reference types, 0x65 to 0x70 */
         || wasm_is_type_reftype(type)

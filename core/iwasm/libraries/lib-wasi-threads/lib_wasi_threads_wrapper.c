@@ -6,6 +6,7 @@
 #include "bh_log.h"
 #include "thread_manager.h"
 #include "tid_allocator.h"
+#include "wasm_runtime_common.h"
 
 #if WASM_ENABLE_INTERP != 0
 #include "wasm_runtime.h"
@@ -23,7 +24,7 @@ typedef struct {
     /* app's entry function */
     wasm_function_inst_t start_func;
     /* arg of the app's entry function */
-    uint32 arg;
+    uint64 arg;
     /* thread id passed to the app */
     int32 thread_id;
 } ThreadStartArg;
@@ -51,13 +52,13 @@ thread_start(void *arg)
 {
     wasm_exec_env_t exec_env = (wasm_exec_env_t)arg;
     ThreadStartArg *thread_arg = exec_env->thread_arg;
-    uint32 argv[2];
+    uint32 argv[3];
 
     wasm_exec_env_set_thread_info(exec_env);
     argv[0] = thread_arg->thread_id;
-    argv[1] = thread_arg->arg;
+    PUT_I64_TO_ADDR(argv + 1, thread_arg->arg);
 
-    if (!wasm_runtime_call_wasm(exec_env, thread_arg->start_func, 2, argv)) {
+    if (!wasm_runtime_call_wasm(exec_env, thread_arg->start_func, 3, argv)) {
         /* Exception has already been spread during throwing */
     }
 
@@ -70,7 +71,7 @@ thread_start(void *arg)
 }
 
 static int32
-thread_spawn_wrapper(wasm_exec_env_t exec_env, uint32 start_arg)
+thread_spawn_wrapper(wasm_exec_env_t exec_env, uint64 start_arg)
 {
     wasm_module_t module = wasm_exec_env_get_module(exec_env);
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
@@ -80,15 +81,18 @@ thread_spawn_wrapper(wasm_exec_env_t exec_env, uint32 start_arg)
     int32 thread_id;
     uint32 stack_size = 8192;
     int32 ret = -1;
+    char error_buf[128] = { 0 };
 
     bh_assert(module);
     bh_assert(module_inst);
-
     stack_size = ((WASMModuleInstance *)module_inst)->default_wasm_stack_size;
 
     if (!(new_module_inst = wasm_runtime_instantiate_internal(
-              module, module_inst, exec_env, stack_size, 0, 0, NULL, 0)))
+              module, module_inst, exec_env, stack_size, 0, 0, error_buf,
+              sizeof(error_buf)))) {
+        LOG_ERROR("Failed to instantiate wasi thread module: %s", error_buf);
         return -1;
+    }
 
     wasm_runtime_set_custom_data_internal(
         new_module_inst, wasm_runtime_get_custom_data(module_inst));
@@ -146,7 +150,13 @@ thread_preparation_fail:
 /* clang-format on */
 
 static NativeSymbol native_symbols_lib_wasi_threads[] = { REG_NATIVE_FUNC(
-    "thread-spawn", thread_spawn, "(i)i") };
+    "thread-spawn", thread_spawn,
+#if WASM_ENABLE_MEMORY64 != 0
+    "(I)i"
+#else
+    "(i)i"
+#endif
+) };
 
 uint32
 get_lib_wasi_threads_export_apis(NativeSymbol **p_lib_wasi_threads_apis)

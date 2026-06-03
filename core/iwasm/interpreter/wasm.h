@@ -27,6 +27,12 @@ extern "C" {
 #define VALUE_TYPE_EXTERNREF 0x6F
 #define VALUE_TYPE_VOID 0x40
 
+//vsimd
+# define VALUE_TYPE_V256 0x41
+// # define VALUE_TYPE_V512 0x42  // 512位向量  
+// # define VALUE_TYPE_V1024 0x43   // 1024位向量
+
+
 /* Packed Types */
 #define PACKED_TYPE_I8 0x78
 #define PACKED_TYPE_I16 0x77
@@ -75,6 +81,7 @@ extern "C" {
 
 /* Used by AOT */
 #define VALUE_TYPE_I1 0x41
+//vsimd
 /**
  * Used by loader to represent any type of i32/i64/f32/f64/v128
  * and ref types, including funcref, externref, anyref, eqref,
@@ -1254,6 +1261,8 @@ wasm_value_type_size_internal(uint8 value_type, uint8 pointer_size)
         return sizeof(int32);
     else if (value_type == VALUE_TYPE_I64 || value_type == VALUE_TYPE_F64)
         return sizeof(int64);
+    else if (value_type == VALUE_TYPE_V256)
+        return sizeof(int64) * 4;
 #if WASM_ENABLE_SIMD != 0
     else if (value_type == VALUE_TYPE_V128)
         return sizeof(int64) * 2;

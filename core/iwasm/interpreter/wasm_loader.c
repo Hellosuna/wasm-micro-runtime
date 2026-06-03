@@ -30,6 +30,8 @@
 #define TRACE_WASM_LOADER 0
 #endif
 
+#include<stdio.h>
+
 /* Read a value of given type from the address pointed to by the given
    pointer and increase the pointer to the position just after the
    value being read.  */
@@ -258,6 +260,10 @@ type2str(uint8 type)
 
     if (type >= VALUE_TYPE_V128 && type <= VALUE_TYPE_I32)
         return type_str[type - VALUE_TYPE_V128];
+    //vsimd
+    if (type == VALUE_TYPE_V256)
+        return "v256";
+
 #if WASM_ENABLE_GC != 0
     else if (wasm_is_type_reftype(type))
         return type_str_ref[type - REF_TYPE_STRINGVIEWITER];
@@ -6864,7 +6870,6 @@ create_sections(const uint8 *buf, uint32 size, WASMSection **p_section_list,
             return false;
         }
     }
-
     return true;
 fail:
     return false;
@@ -8792,6 +8797,7 @@ check_stack_top_values(WASMLoaderContext *ctx, uint8 *frame_ref,
 #if WASM_ENABLE_GC == 0
     for (i = 0; i < type_cell_num; i++) {
         if (*(frame_ref - 1 - i) != type) {
+            printf("can run here: %s\n",type2str(*(frame_ref - 1 - i)));
             set_error_buf_v(error_buf, error_buf_size, "%s%s%s",
                             "type mismatch: expect ", type2str(type),
                             " but got other");
@@ -8806,6 +8812,7 @@ check_stack_top_values(WASMLoaderContext *ctx, uint8 *frame_ref,
     if (!wasm_reftype_is_subtype_of(*(frame_ref - 1), frame_reftype, type,
                                     ref_type, ctx->module->types,
                                     ctx->module->type_count)) {
+        printf("can run here(gc): %s\n",type2str(*(frame_ref - 1)));
         set_error_buf_v(error_buf, error_buf_size, "%s%s%s",
                         "type mismatch: expect ", type2str(type),
                         " but got other");

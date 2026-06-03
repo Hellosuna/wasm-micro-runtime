@@ -1393,6 +1393,495 @@ commit_params_to_frame_of_import_func(AOTCompContext *comp_ctx,
     return true;
 }
 
+//vsimd
+// 解析类型字符串，添加 comp_ctx 参数
+static bool
+parse_vsimd_type(AOTCompContext *comp_ctx, const char *type_str, 
+                 uint8 *wasm_type,
+                 LLVMTypeRef *llvm_type,
+                 uint32 *vector_lanes)
+{
+    uint32 elem_bits = 0;
+
+    if (strcmp(type_str, "ptr") == 0) {
+        *wasm_type = VALUE_TYPE_I32;
+        *llvm_type = I32_TYPE;
+        *vector_lanes = 0;
+        return true;
+    }
+
+    // 处理void类型
+    if (strcmp(type_str, "void") == 0) {
+        *wasm_type = VALUE_TYPE_VOID;
+        *llvm_type = VOID_TYPE;
+        *vector_lanes = 0;
+        return true;
+    }
+
+    if (type_str[0] == '<') {
+        unsigned lanes = 0;
+        char scalar_buf[16] = { 0 };
+        if (sscanf(type_str, "<%u x %15[^>]>", &lanes, scalar_buf) == 2
+            && lanes > 0 && strcmp(scalar_buf, "ptr") == 0) {
+            *vector_lanes = lanes;
+            *llvm_type = lanes == 1 ? I32_TYPE : LLVMVectorType(I32_TYPE, lanes);
+            elem_bits = 32;
+            if (lanes == 1) {
+                *wasm_type = VALUE_TYPE_I32;
+            }
+            else if (lanes * elem_bits <= 128) {
+                *wasm_type = VALUE_TYPE_V128;
+            }
+            else if (lanes * elem_bits <= 256) {
+                *wasm_type = VALUE_TYPE_V256;
+            }
+            else if (lanes * elem_bits <= 512) {
+                *wasm_type = VALUE_TYPE_V256;
+            }
+            else if (lanes * elem_bits <= 1024) {
+                *wasm_type = VALUE_TYPE_V256;
+            }
+            else {
+                return false;
+            }
+            return true;
+        }
+    }
+
+    const char *x_pos = strchr(type_str, 'x');
+    if (x_pos) {
+        char *endptr;
+        long lanes = strtol(type_str, &endptr, 10);
+        if (endptr != x_pos || lanes <= 0) {
+            return false;
+        }
+        const char *type_part = x_pos + 1;
+
+        if (strcmp(type_part, "i1") == 0) {
+            *vector_lanes = (uint32)lanes;
+            *llvm_type =
+                lanes == 1 ? INT1_TYPE : LLVMVectorType(INT1_TYPE, (uint32)lanes);
+            elem_bits = 1;
+        }
+        else if (strcmp(type_part, "i8") == 0 || strcmp(type_part, "u8") == 0
+                 || strcmp(type_part, "xu8") == 0) {
+            *vector_lanes = (uint32)lanes;
+            *llvm_type =
+                lanes == 1 ? INT8_TYPE : LLVMVectorType(INT8_TYPE, (uint32)lanes);
+            elem_bits = 8;
+        }
+        else if (strcmp(type_part, "i16") == 0 || strcmp(type_part, "u16") == 0
+                 || strcmp(type_part, "xu16") == 0) {
+            *vector_lanes = (uint32)lanes;
+            *llvm_type =
+                lanes == 1 ? INT16_TYPE : LLVMVectorType(INT16_TYPE, (uint32)lanes);
+            elem_bits = 16;
+        }
+        else if (strcmp(type_part, "i32") == 0 || strcmp(type_part, "u32") == 0
+                 || strcmp(type_part, "xu32") == 0) {
+            *vector_lanes = (uint32)lanes;
+            *llvm_type =
+                lanes == 1 ? I32_TYPE : LLVMVectorType(I32_TYPE, (uint32)lanes);
+            elem_bits = 32;
+        }
+        else if (strcmp(type_part, "i64") == 0 || strcmp(type_part, "u64") == 0
+                 || strcmp(type_part, "xu64") == 0) {
+            *vector_lanes = (uint32)lanes;
+            *llvm_type =
+                lanes == 1 ? I64_TYPE : LLVMVectorType(I64_TYPE, (uint32)lanes);
+            elem_bits = 64;
+        }
+        else if (strcmp(type_part, "f32") == 0) {
+            *vector_lanes = (uint32)lanes;
+            *llvm_type =
+                lanes == 1 ? F32_TYPE : LLVMVectorType(F32_TYPE, (uint32)lanes);
+            elem_bits = 32;
+        }
+        else if (strcmp(type_part, "f64") == 0) {
+            *vector_lanes = (uint32)lanes;
+            *llvm_type =
+                lanes == 1 ? F64_TYPE : LLVMVectorType(F64_TYPE, (uint32)lanes);
+            elem_bits = 64;
+        }
+        else {
+            return false;
+        }
+
+        if ((uint32)lanes == 1) {
+            if (elem_bits == 1 || elem_bits == 8 || elem_bits == 16
+                || elem_bits == 32)
+                *wasm_type = elem_bits == 32 && type_part[0] == 'f'
+                                 ? VALUE_TYPE_F32
+                                 : VALUE_TYPE_I32;
+            else if (elem_bits == 64)
+                *wasm_type =
+                    type_part[0] == 'f' ? VALUE_TYPE_F64 : VALUE_TYPE_I64;
+            else
+                return false;
+        }
+        else if (elem_bits == 1) {
+            if ((uint32)lanes <= 128)
+                *wasm_type = VALUE_TYPE_V128;
+            else if ((uint32)lanes <= 256)
+                *wasm_type = VALUE_TYPE_V256;
+            else if ((uint32)lanes <= 512)
+                *wasm_type = VALUE_TYPE_V256;
+            else if ((uint32)lanes <= 1024)
+                *wasm_type = VALUE_TYPE_V256;
+            else
+                return false;
+        }
+        else {
+            uint32 total_bits = (uint32)lanes * elem_bits;
+            if (total_bits <= 128)
+                *wasm_type = VALUE_TYPE_V128;
+            else if (total_bits <= 256)
+                *wasm_type = VALUE_TYPE_V256;
+            else if (total_bits <= 512)
+                *wasm_type = VALUE_TYPE_V256;
+            else if (total_bits <= 1024)
+                *wasm_type = VALUE_TYPE_V256;
+            else
+                return false;
+        }
+
+        return true;
+    }
+    else {
+        *vector_lanes = 0;
+
+        if (strcmp(type_str, "i1") == 0) {
+            *wasm_type = VALUE_TYPE_I32;
+            *llvm_type = INT1_TYPE;
+        }
+        else if (strcmp(type_str, "i8") == 0 || strcmp(type_str, "u8") == 0) {
+            *wasm_type = VALUE_TYPE_I32;
+            *llvm_type = INT8_TYPE;
+        }
+        else if (strcmp(type_str, "i16") == 0 || strcmp(type_str, "u16") == 0) {
+            *wasm_type = VALUE_TYPE_I32;
+            *llvm_type = INT16_TYPE;
+        }
+        else if (strcmp(type_str, "i32") == 0 || strcmp(type_str, "u32") == 0) {
+            *wasm_type = VALUE_TYPE_I32;
+            *llvm_type = I32_TYPE;
+        }
+        else if (strcmp(type_str, "i64") == 0 || strcmp(type_str, "u64") == 0) {
+            *wasm_type = VALUE_TYPE_I64;
+            *llvm_type = I64_TYPE;
+        }
+        else if (strcmp(type_str, "f32") == 0) {
+            *wasm_type = VALUE_TYPE_F32;
+            *llvm_type = F32_TYPE;
+        }
+        else if (strcmp(type_str, "f64") == 0) {
+            *wasm_type = VALUE_TYPE_F64;
+            *llvm_type = F64_TYPE;
+        }
+        else {
+            return false;
+        }
+
+        return true;
+    }
+}
+
+// 从函数名解析参数和返回值类型，添加 comp_ctx 参数
+static bool
+parse_vsimd_func_name(AOTCompContext *comp_ctx, const char *func_name, 
+                      uint8 *param_types, uint32 *param_count,
+                      uint8 *result_types, uint32 *result_count,
+                      LLVMTypeRef *llvm_param_types,
+                      LLVMTypeRef *llvm_ret_type)
+{
+    const char *p = func_name;
+    char type_str[32];
+    uint32 type_len;
+    
+    // 查找 "param_" 部分
+    p = strstr(func_name, "param_");
+    if (!p) return false;
+    p += 6;
+    
+    // 解析参数列表
+    *param_count = 0;
+    while (*p && strncmp(p, "return", 6) != 0) {
+        // 提取参数类型
+        type_len = 0;
+        while (p[type_len] && p[type_len] != '_' && 
+               strncmp(p + type_len, "return", 6) != 0) {
+            type_str[type_len] = p[type_len];
+            type_len++;
+        }
+        type_str[type_len] = '\0';
+        // 解析类型
+        uint8 wasm_type;
+        LLVMTypeRef llvm_type;
+        uint32 lanes;
+        
+        if (!parse_vsimd_type(comp_ctx, type_str, &wasm_type, &llvm_type, &lanes)) {
+            return false;
+        }
+        
+        param_types[*param_count] = wasm_type;
+        if (llvm_param_types) {
+            llvm_param_types[*param_count] = llvm_type;
+        }
+        
+        (*param_count)++;
+        p += type_len;
+        
+        // 跳过下划线
+        if (*p == '_') p++;
+    }
+    
+    // 查找 "return_" 部分
+    p = strstr(func_name, "return_");
+    if (!p) return false;
+    p += 7;
+    
+    // 解析返回值列表
+    *result_count = 0;
+    if (llvm_ret_type) {
+        *llvm_ret_type = VOID_TYPE;  // 默认void
+    }
+    
+    // 如果后面直接就是结束或者下划线后是结束，表示没有返回值
+    if (*p == '\0' || (*p == '_' && *(p+1) == '\0')) {
+        return true;  // 没有返回值，*result_count 保持为0
+    }
+    
+    while (*p && *p != '\0') {
+        // 提取返回值类型
+        type_len = 0;
+        while (p[type_len] && p[type_len] != '_') {
+            type_str[type_len] = p[type_len];
+            type_len++;
+        }
+        type_str[type_len] = '\0';
+        // 解析类型
+        uint8 wasm_type;
+        LLVMTypeRef llvm_type;
+        uint32 lanes;
+        
+        if (!parse_vsimd_type(comp_ctx, type_str, &wasm_type, &llvm_type, &lanes)) {
+            return false;
+        }
+        
+        // 特殊处理：如果解析出 void，表示没有返回值
+        if (wasm_type == VALUE_TYPE_VOID) {
+            // void 不应该计入返回值
+            *result_count = 0;
+            if (llvm_ret_type) {
+                *llvm_ret_type = VOID_TYPE;
+            }
+        } else {
+            result_types[*result_count] = wasm_type;
+            
+            // 对于多个返回值，LLVM通常只使用第一个作为返回值
+            if (llvm_ret_type && *result_count == 0) {
+                *llvm_ret_type = llvm_type;
+            }
+            
+            (*result_count)++;
+        }
+        
+        p += type_len;
+        
+        // 跳过下划线
+        if (*p == '_') p++;
+    }
+    
+    return true;
+}
+
+static bool
+vsimd_type_lane_info(LLVMTypeRef Ty, LLVMTypeRef *elem_type, uint32 *lanes)
+{
+    LLVMTypeKind kind = LLVMGetTypeKind(Ty);
+    if (kind == LLVMVectorTypeKind) {
+        *elem_type = LLVMGetElementType(Ty);
+        *lanes = LLVMGetVectorSize(Ty);
+        return true;
+    }
+
+    *elem_type = Ty;
+    *lanes = 1;
+    return true;
+}
+
+static LLVMValueRef
+vsimd_zero_value(LLVMTypeRef Ty)
+{
+    if (LLVMGetTypeKind(Ty) == LLVMVectorTypeKind)
+        return LLVMGetUndef(Ty);
+    return LLVMConstNull(Ty);
+}
+
+static LLVMValueRef
+vsimd_coerce_scalar_to_type(AOTCompContext *comp_ctx, LLVMValueRef V,
+                            LLVMTypeRef TargetTy, const char *name)
+{
+    LLVMTypeRef SrcTy = LLVMTypeOf(V);
+    LLVMTypeKind SrcKind = LLVMGetTypeKind(SrcTy);
+    LLVMTypeKind DstKind = LLVMGetTypeKind(TargetTy);
+
+    if (SrcTy == TargetTy)
+        return V;
+
+    if (SrcKind == DstKind) {
+        if (DstKind == LLVMIntegerTypeKind) {
+            unsigned SrcBits = LLVMGetIntTypeWidth(SrcTy);
+            unsigned DstBits = LLVMGetIntTypeWidth(TargetTy);
+            if (SrcBits == DstBits)
+                return LLVMBuildBitCast(comp_ctx->builder, V, TargetTy, name);
+            if (SrcBits < DstBits)
+                return LLVMBuildZExt(comp_ctx->builder, V, TargetTy, name);
+            return LLVMBuildTrunc(comp_ctx->builder, V, TargetTy, name);
+        }
+        if (DstKind == LLVMFloatTypeKind || DstKind == LLVMDoubleTypeKind) {
+            if (SrcKind == LLVMFloatTypeKind && DstKind == LLVMDoubleTypeKind)
+                return LLVMBuildFPExt(comp_ctx->builder, V, TargetTy, name);
+            if (SrcKind == LLVMDoubleTypeKind && DstKind == LLVMFloatTypeKind)
+                return LLVMBuildFPTrunc(comp_ctx->builder, V, TargetTy, name);
+        }
+    }
+
+    if (SrcKind == LLVMIntegerTypeKind
+        && (DstKind == LLVMFloatTypeKind || DstKind == LLVMDoubleTypeKind))
+        return LLVMBuildSIToFP(comp_ctx->builder, V, TargetTy, name);
+
+    if ((SrcKind == LLVMFloatTypeKind || SrcKind == LLVMDoubleTypeKind)
+        && DstKind == LLVMIntegerTypeKind)
+        return LLVMBuildFPToSI(comp_ctx->builder, V, TargetTy, name);
+
+    return LLVMBuildBitCast(comp_ctx->builder, V, TargetTy, name);
+}
+
+static bool
+rebuild_vsimd_operands(AOTCompContext *comp_ctx, LLVMValueRef *src_params,
+                       uint32 src_param_count, LLVMTypeRef *expected_types,
+                       uint32 expected_count, LLVMValueRef *rebuilt_params)
+{
+    uint32 src_index = 0, dst_index = 0;
+
+    while (dst_index < expected_count) {
+        LLVMTypeRef expected_ty = expected_types[dst_index];
+        LLVMTypeRef elem_ty = NULL;
+        uint32 lanes = 0, lane;
+        LLVMValueRef vec = NULL;
+        char buf[32];
+
+        if (!vsimd_type_lane_info(expected_ty, &elem_ty, &lanes))
+            return false;
+
+        if (lanes == 1) {
+            if (src_index >= src_param_count)
+                return false;
+            snprintf(buf, sizeof(buf), "vsimd_arg_%u", dst_index);
+            rebuilt_params[dst_index] =
+                vsimd_coerce_scalar_to_type(comp_ctx, src_params[src_index],
+                                            expected_ty, buf);
+            if (!rebuilt_params[dst_index])
+                return false;
+            src_index++;
+            dst_index++;
+            continue;
+        }
+
+        vec = vsimd_zero_value(expected_ty);
+        if (!vec)
+            return false;
+
+        for (lane = 0; lane < lanes; lane++) {
+            LLVMValueRef scalar;
+            if (src_index >= src_param_count)
+                return false;
+            snprintf(buf, sizeof(buf), "vsimd_lane_%u_%u", dst_index, lane);
+            scalar = vsimd_coerce_scalar_to_type(comp_ctx, src_params[src_index],
+                                                 elem_ty, buf);
+            if (!scalar)
+                return false;
+            vec = LLVMBuildInsertElement(comp_ctx->builder, vec, scalar,
+                                         I32_CONST(lane), buf);
+            if (!vec)
+                return false;
+            src_index++;
+        }
+
+        rebuilt_params[dst_index] = vec;
+        dst_index++;
+    }
+
+    return src_index == src_param_count;
+}
+
+static bool
+store_vsimd_result_to_sret(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
+                           LLVMValueRef result, LLVMValueRef sret_offset)
+{
+    LLVMTypeRef result_ty = LLVMTypeOf(result);
+    LLVMTypeRef elem_ty = NULL;
+    uint32 lanes = 0, lane;
+    LLVMValueRef native_addr = NULL;
+    LLVMValueRef addr_i64 = NULL;
+    LLVMValueRef size_i64 = NULL;
+    uint64 elem_bytes = 0;
+    char buf[48];
+    LLVMTargetDataRef td = NULL;
+
+    if (!vsimd_type_lane_info(result_ty, &elem_ty, &lanes))
+        return false;
+
+    td = LLVMCreateTargetDataLayout(comp_ctx->target_machine);
+    if (!td)
+        return false;
+    elem_bytes = LLVMABISizeOfType(td, elem_ty);
+    LLVMDisposeTargetData(td);
+    if (elem_bytes == 0)
+        return false;
+
+    addr_i64 = LLVMBuildZExtOrBitCast(comp_ctx->builder, sret_offset, I64_TYPE,
+                                      "vsimd_sret_addr_i64");
+    size_i64 = I64_CONST((uint64)elem_bytes * lanes);
+    if (!addr_i64 || !size_i64)
+        return false;
+
+    if (!check_app_addr_and_convert(comp_ctx, func_ctx, false, addr_i64,
+                                    size_i64, &native_addr))
+        return false;
+
+    for (lane = 0; lane < lanes; lane++) {
+        LLVMValueRef lane_offset = I64_CONST((uint64)lane * elem_bytes);
+        LLVMValueRef lane_addr, scalar_ptr, scalar, store_inst;
+        snprintf(buf, sizeof(buf), "vsimd_sret_lane_addr_%u", lane);
+        lane_addr = LLVMBuildInBoundsGEP2(comp_ctx->builder, INT8_TYPE,
+                                          native_addr, &lane_offset, 1, buf);
+        if (!lane_addr)
+            return false;
+        scalar_ptr =
+            LLVMBuildBitCast(comp_ctx->builder, lane_addr,
+                             LLVMPointerType(elem_ty, 0), "vsimd_sret_ptr");
+        if (!scalar_ptr)
+            return false;
+
+        if (lanes == 1)
+            scalar = result;
+        else
+            scalar = LLVMBuildExtractElement(comp_ctx->builder, result,
+                                             I32_CONST(lane), "vsimd_sret_lane");
+        if (!scalar)
+            return false;
+
+        store_inst = LLVMBuildStore(comp_ctx->builder, scalar, scalar_ptr);
+        if (!store_inst)
+            return false;
+        LLVMSetAlignment(store_inst, 1);
+    }
+
+    return true;
+}
+
 bool
 aot_compile_op_call(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                     uint32 func_idx, bool tail_call)
@@ -1656,6 +2145,118 @@ aot_compile_op_call(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                     goto fail;
             }
             else {
+                //vsimd
+                // 检查是否是 vsimd 模块的导入函数
+                AOTImportFunc *import_func = &import_funcs[func_idx];
+                if (import_func->module_name && strcmp(import_func->module_name, "vsimd") == 0) {
+                    // 从函数名解析参数和返回值类型
+                    const char *func_name = import_func->func_name;
+                    uint8 parsed_param_types[16], parsed_result_types[4];
+                    uint32 parsed_param_count = 0, parsed_result_count = 0;
+                    LLVMTypeRef llvm_param_types[16];  // 栈上分配，最大16个参数
+                    LLVMTypeRef llvm_ret_type = VOID_TYPE;
+                    printf("dealing with func %s\n",func_name);
+                    // 解析函数名
+                    if (!parse_vsimd_func_name(comp_ctx,func_name, 
+                                            parsed_param_types, &parsed_param_count,
+                                            parsed_result_types, &parsed_result_count,
+                                            llvm_param_types, &llvm_ret_type)) {
+                        aot_set_last_error("parse vsimd function name failed.");
+                        goto fail;
+                    }
+                    
+                    uint32 logical_param_count = parsed_param_count;
+                    uint32 actual_param_start = 0;
+                    uint32 actual_param_count = 0;
+                    bool has_sret = false;
+                    LLVMValueRef logical_params[32];
+
+                    if (result_count == 0 && parsed_result_count > 0) {
+                        if (param_count == 0) {
+                            aot_set_last_error("vsimd sret parameter missing.");
+                            goto fail;
+                        }
+                        has_sret = true;
+                        actual_param_start = 1;
+                    }
+                    else {
+                        if (parsed_result_count != (uint32)result_count) {
+                            aot_set_last_error("vsimd function result count mismatch.");
+                            goto fail;
+                        }
+                        if (result_count == 0)
+                            llvm_ret_type = VOID_TYPE;
+                        else if (llvm_ret_type == VOID_TYPE)
+                            llvm_ret_type = TO_LLVM_TYPE(func_type->types[param_count]);
+                    }
+
+                    if (strncmp(func_name, "vsimd_memory_store_", 19) == 0) {
+                        if (logical_param_count >= 32 || param_count == 0) {
+                            aot_set_last_error("invalid vsimd store signature.");
+                            goto fail;
+                        }
+                        llvm_param_types[logical_param_count++] =
+                            TO_LLVM_TYPE(func_type->types[param_count - 1]);
+                    }
+
+                    actual_param_count = (uint32)param_count - actual_param_start;
+                    if (!rebuild_vsimd_operands(
+                            comp_ctx, param_values + 1 + actual_param_start,
+                            actual_param_count, llvm_param_types,
+                            logical_param_count, logical_params)) {
+                        aot_set_last_error("rebuild vsimd ABI operands failed.");
+                        goto fail;
+                    }
+                    
+                    // 创建函数类型
+                    LLVMTypeRef func_llvm_type = LLVMFunctionType(
+                        llvm_ret_type, llvm_param_types, logical_param_count, false);
+                    
+                    if (!func_llvm_type) {
+                        aot_set_last_error("create function type failed.");
+                        goto fail;
+                    }
+                    
+                    // 获取或添加函数声明
+                    LLVMValueRef native_func = LLVMGetNamedFunction(func_ctx->module, func_name);
+                    if (!native_func) {
+                        native_func = LLVMAddFunction(func_ctx->module, func_name, func_llvm_type);
+                        if (!native_func) {
+                            aot_set_last_error("add function failed.");
+                            goto fail;
+                        }
+                    }
+                    
+                    // 直接调用函数
+                    if (parsed_result_count > 0) {
+                        value_ret = LLVMBuildCall2(comp_ctx->builder, func_llvm_type,
+                                                native_func, logical_params, 
+                                                logical_param_count, "vsimd_call");
+                        if (!value_ret) {
+                            aot_set_last_error("build call failed.");
+                            goto fail;
+                        }
+                        if (has_sret) {
+                            if (!store_vsimd_result_to_sret(comp_ctx, func_ctx,
+                                                            value_ret,
+                                                            param_values[1])) {
+                                aot_set_last_error("store vsimd sret failed.");
+                                goto fail;
+                            }
+                            value_ret = NULL;
+                        }
+                    } else {
+                        LLVMValueRef call = LLVMBuildCall2(comp_ctx->builder, func_llvm_type,
+                                                        native_func, logical_params,
+                                                        logical_param_count, "");
+                        if (!call) {
+                            aot_set_last_error("build call failed.");
+                            goto fail;
+                        }
+                    }
+                }
+                else
+                {
                 /* call aot_invoke_native() */
                 if (!call_aot_invoke_native_func(
                         comp_ctx, func_ctx, import_func_idx, func_type,
@@ -1668,6 +2269,7 @@ aot_compile_op_call(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
                 if ((comp_ctx->enable_bound_check || is_win_platform(comp_ctx))
                     && !check_call_return(comp_ctx, func_ctx, res))
                     goto fail;
+                }
             }
         }
         else { /* call native func directly */

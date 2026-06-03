@@ -803,13 +803,13 @@ main(int argc, char *argv[])
         printf("%s\n", error_buf);
         goto fail2;
     }
-
+    bh_print_time("WASM file loaded");
     if (!(comp_data = aot_create_comp_data(wasm_module, option.target_arch,
                                            option.enable_gc))) {
         printf("%s\n", aot_get_last_error());
         goto fail3;
     }
-
+    bh_print_time("Compile data created");
 #if WASM_ENABLE_DEBUG_AOT != 0
     if (!create_dwarf_extractor(comp_data, wasm_file_name)) {
         printf("%s:create dwarf extractor failed\n", wasm_file_name);
